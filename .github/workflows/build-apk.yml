@@ -1,0 +1,122 @@
+
+name: Sundra Motion Converter - APK Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - '**.zip'
+      - '.github/workflows/build-apk.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Find and Extract Project ZIP
+        shell: bash
+        run: |
+          set -e
+          ZIP_FILE=$(find . -maxdepth 2 -type f -name "*.zip" | head -n 1)
+
+          if [ -z "$ZIP_FILE" ]; then
+            echo "ERROR: Project ZIP not found!"
+            exit 1
+          fi
+
+          mkdir -p extracted
+          unzip -o "$ZIP_FILE" -d extracted
+
+          echo "ZIP extracted successfully."
+          find extracted -maxdepth 3 -type f | head -100
+
+      - name: Detect Project Root
+        shell: bash
+        run: |
+          set -e
+
+          ROOT=$(find extracted -name package.json -type f \
+            -not -path "*/node_modules/*" | head -n 1 | xargs dirname)
+
+          if [ -z "$ROOT" ] || [ ! -f "$ROOT/package.json" ]; then
+            echo "ERROR: package.json not found in ZIP."
+            exit 1
+          fi
+
+          echo "PROJECT_ROOT=$ROOT" >> "$GITHUB_ENV"
+          echo "Project root: $ROOT"
+
+      - name: Install Dependencies
+        working-directory: ${{ env.PROJECT_ROOT }}
+        run: npm install
+
+      - name: Configure Capacitor
+        working-directory: ${{ env.PROJECT_ROOT }}
+        shell: bash
+        run: |
+          set -e
+
+          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+
+          if [ ! -f capacitor.config.json ]; then
+            cat > capacitor.config.json <<'EOF'
+          {
+            "appId": "in.sundraedits.motionconverter",
+            "appName": "Sundra Motion Converter",
+            "webDir": "web",
+            "server": {
+              "androidScheme": "https"
+            }
+          }
+          EOF
+          fi
+
+          npx cap add android
+
+      - name: Sync Android Project
+        working-directory: ${{ env.PROJECT_ROOT }}
+        run: npx cap sync android
+
+      - name: Build Debug APK
+        working-directory: ${{ env.PROJECT_ROOT }}/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Verify APK
+        working-directory: ${{ env.PROJECT_ROOT }}
+        run: |
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+
+          if [ ! -f "$APK" ]; then
+            echo "ERROR: APK was not generated."
+            exit 1
+          fi
+
+          ls -lh "$APK"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sundra-Motion-Converter-APK
+          path: ${{ env.PROJECT_ROOT }}/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
